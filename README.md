@@ -36,8 +36,10 @@ The crate has zero BSP, RTOS, or HAL dependencies.
 
 `Initialize` writes the 915 MHz GFSK packet configuration. One value is a
 deliberate manual setting: the preamble length is 8 bytes
-(`Reg_Preamble_Msb = 0x00`, `Reg_Preamble_Lsb = 0x08`). Keep this value as-is;
-do not revert it to the shorter default.
+(`Reg_Preamble_Msb = 0x00`, `Reg_Preamble_Lsb = 0x08`). 8-byte preamble: on
+the author's bench testing vs 4 bytes, dropped-packet rate roughly halved
+(setup-dependent). Do not reduce without repeating a packet-loss test. Value
+stays `0x0008`.
 
 `Radio_Config` includes `AES_Enabled` (default `False`) and `AES_Key` (the
 128-bit `AES_128_Key`, default all-zero). AES support works as follows:
@@ -107,16 +109,19 @@ begin
 end Example;
 ```
 
-`Transmit` checks the RSSI first while in RX, switches to standby, writes the
-frame to FIFO in one burst, enters TX, and polls DIO0 or the `PacketSent` IRQ
-bit for up to 100 ms. It always reverts `Reg_Test_Pa1`, `Reg_Test_Pa2`,
-`Reg_Ocp`, and `Reg_Dio_Mapping_1`, then returns the radio to RX, even on a
-timeout or SPI fault.
+`Transmit` checks the RSSI first while in RX, switches to standby, clears the
+FIFO by writing `FifoOverrun` (`0x10`) to `RegIrqFlags2` (the RX -> Standby and
+Standby -> Tx transitions do not clear the FIFO per datasheet Table 19, so an
+unread RX packet would corrupt the new frame), writes the frame to FIFO in one
+burst, enters TX, and polls DIO0 or the `PacketSent` IRQ bit for up to 100 ms.
+It always reverts `Reg_Test_Pa1`, `Reg_Test_Pa2`, `Reg_Ocp`, and
+`Reg_Dio_Mapping_1`, then returns the radio to RX, even on a timeout or SPI
+fault.
 
 `Receive` reads RSSI and one FIFO length byte, validates the length, burst
 reads the frame, decodes it, and leaves the radio in RX so additional queued
 frames stay ready. Malformed lengths return `Err_Bad_Frame` without raising
-`Constraint_Error`.
+`Constraint_Error`. No packet ready returns `Err_No_Packet`.
 
 ## Error handling
 
@@ -130,11 +135,14 @@ frames stay ready. Malformed lengths return `Err_Bad_Frame` without raising
   `Err_Tx_Timeout`) is preserved and the cleanup fault is visible as
   `Current_Mode = Unknown`.
 - In `Receive`, a corrupt length byte or corrupt frame is recovered by
-  passing through Standby before re-entering RX. The SX1231 only clears the
-  FIFO and the latched `PayloadReady` flag on a real mode transition out of
-  RX, so simply rewriting the RX mode byte would leave `PayloadReady` set
-  and livelock a polled receive loop on the same garbage frame.
-- In `Receive`, no packet ready returns `Err_Bad_Frame`; a bus failure while
+  passing through Standby before re-entering RX. Per datasheet Table 19, the
+  RX -> Standby transition does NOT clear the FIFO, but the Standby -> RX
+  transition DOES clear it (along with the latched `PayloadReady` flag).
+  That Standby -> RX row is why recovery works; simply rewriting the RX mode
+  byte would leave `PayloadReady` set and livelock a polled receive loop on
+  the same garbage frame. Standby -> Tx also does NOT clear the FIFO, which
+  is why `Transmit` clears it explicitly before the burst write.
+- In `Receive`, no packet ready returns `Err_No_Packet`; a bus failure while
   checking readiness returns `Err_SPI_Fault`. When decode succeeded but the
   final return-to-RX write fails (`Status = Err_SPI_Fault`), the received
   frame is discarded and the outputs are zeroed by contract.
@@ -156,9 +164,9 @@ An RP2040 HAL SPI adapter is available in the companion crate `sx1231_rp2040`.
 | Package | SPARK mode | Total checks | Unproved | Notes |
 | --- | --- | --- | --- | --- |
 | `SX1231_Codec` | On | 91 | 0 | Exact frame encode/decode success characterizations. |
-| `SX1231_Driver` | On | 208 | 0 | `Global => null` bus contracts; bounded polling loops with variants; root-cause status and `Unknown` mode postconditions; dead-bus readiness check reports `Err_SPI_Fault`; `Set_AES_Key` contract and AES key reload in `Initialize`. |
+| `SX1231_Driver` | On | 209 | 0 | `Global => null` bus contracts; bounded polling loops with variants; root-cause status and `Unknown` mode postconditions; dead-bus readiness check reports `Err_SPI_Fault`; FIFO-clear on TX; `Err_No_Packet` for no-packet receive; `Set_AES_Key` contract and AES key reload in `Initialize`. |
 | `Is_Payload_Ready` wrapper | Off | 0 | 0 | Documented exception: SPARK forbids in-out function parameters; wrapper only calls proved `Poll_Payload_Ready` and never changes `R`. |
-| Crate total | On | 299 | 0 | GNATprove level 2 (project default), 30 s timeout. |
+| Crate total | On | 300 | 0 | GNATprove level 2 (project default), 30 s timeout. |
 
 ## License
 

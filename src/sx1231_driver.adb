@@ -134,12 +134,15 @@ package body SX1231_Driver is
       end if;
    end Restore_To_RX;
 
-   --  Clear a corrupt or partially drained FIFO and return to RX. The
-   --  SX1231 only drops the FIFO contents and the latched PayloadReady
-   --  flag on a real mode change out of RX, so pass through Standby
-   --  instead of merely rewriting the RX mode byte; rewriting RX over RX
-   --  is a no-op and would leave a stale PayloadReady set, livelocking
-   --  a polled receive loop on the same garbage frame.
+   --  Clear a corrupt or partially drained FIFO and return to RX. Per
+   --  datasheet Table 19, the RX -> Standby transition does NOT clear the
+   --  FIFO, but the Standby -> RX transition DOES clear it (along with the
+   --  latched PayloadReady flag). That Standby -> RX row is why this
+   --  recovery works: rewriting RX over RX is a no-op and would leave a
+   --  stale PayloadReady set, livelocking a polled receive loop on the
+   --  same garbage frame. Note that Standby -> Tx also does NOT clear the
+   --  FIFO, which is why Attempt_Tx explicitly clears it before loading a
+   --  new frame.
    procedure Recover_And_Restart_RX
      (Bus     : in out Radio_Bus'Class;
       R       : in out Radio;
@@ -266,8 +269,9 @@ package body SX1231_Driver is
       Step_Write (Reg_Test_Dagc, 16#30#);
       Step_Write (Reg_Test_Lna, 16#2D#);
       Step_Write (Reg_Preamble_Msb, 16#00#);
-      --  The 8-byte preamble (0x0008) is a deliberate manual setting kept
-      --  from commit ca90d54; do not revert it.
+      --  8-byte preamble: on the author's bench testing vs 4 bytes,
+      --  dropped-packet rate roughly halved (setup-dependent). Do not
+      --  reduce without repeating a packet-loss test. Value stays 0x0008.
       Step_Write (Reg_Preamble_Lsb, 16#08#);
       Step_Write (Reg_Sync_Config, 16#98#);
       Step_Write (Reg_Sync_Value_1, 16#2D#);
@@ -366,7 +370,7 @@ package body SX1231_Driver is
             return;
          end if;
          if (Raw and 16#04#) = 0 then
-            Status := Err_Bad_Frame;
+            Status := Err_No_Packet;
             return;
          end if;
       end if;
@@ -494,6 +498,16 @@ package body SX1231_Driver is
                Attempt_Status := Err_SPI_Fault;
                return;
             end if;
+         end if;
+         --  Datasheet Table 19: RX -> Standby does not clear the FIFO and
+         --  Standby -> Tx does not clear it either, so an unread RX packet
+         --  would otherwise corrupt the burst-written frame. Writing
+         --  FifoOverrun (0x10) to RegIrqFlags2 clears the flag and the
+         --  FIFO (datasheet 5.2.2.3) before loading the new frame.
+         Write_Reg (Bus, Reg_Irq_Flags_2, 16#10#, St);
+         if St /= Bus_Status'(Ok) then
+            Attempt_Status := Err_SPI_Fault;
+            return;
          end if;
          Burst_Write (Bus, Reg_Fifo, Buf (1 .. Len), St);
          if St /= Bus_Status'(Ok) then

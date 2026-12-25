@@ -594,11 +594,11 @@ procedure SX1231_Selftest is
       Bus.Regs (Natural (Reg_Irq_Flags_2)) := 0;
       Bus.Saw_Tx := False;
       Bus.Returned_RX := False;
-      --  The TX attempt does seven writes (standby, OCP, Test_Pa1,
-      --  Test_Pa2, FIFO burst, DIO map, TX mode). Fail every cleanup
-      --  write after those.
+      --  The TX attempt does eight writes (standby, OCP, Test_Pa1,
+      --  Test_Pa2, FIFO clear, FIFO burst, DIO map, TX mode). Fail every
+      --  cleanup write after those.
       Bus.Write_Count := 0;
-      Bus.Fail_Writes_After := 7;
+      Bus.Fail_Writes_After := 8;
 
       Transmit (R, Bus, 16#05#, Payload, St);
       Check (St = Status_Code'(Err_Tx_Timeout),
@@ -724,8 +724,21 @@ procedure SX1231_Selftest is
       Check (St = Status_Code'(Ok), "rx reinit after dead bus setup");
       Check (Current_Mode (R) = RX, "rx reinit mode RX");
 
+      --  No packet ready returns Err_No_Packet and leaves the radio in RX.
+      Bus.DIO0 := False;
+      Bus.Regs (Natural (Reg_Irq_Flags_2)) := 0;
+      Dest := 77;
+      Payload_L := 5;
+      Payload := [others => 16#33#];
+      Receive (R, Bus, Dest, Payload, Payload_L, St);
+      Check (St = Status_Code'(Err_No_Packet), "rx no packet status");
+      Check (Current_Mode (R) = RX, "rx no packet mode stays RX");
+      Check (Dest = 0 and Payload_L = 0, "rx no packet cleared");
+      Check ((for all I in Payload'Range => Payload (I) = 0),
+             "rx no packet payload cleared");
+
       --  Dead SPI bus while checking readiness must report Err_SPI_Fault,
-      --  not Err_Bad_Frame, and must leave the radio in RX.
+      --  not Err_No_Packet, and must leave the radio in RX.
       Bus.Fail_SPI := True;
       Bus.DIO0 := False;
       Dest := 77;

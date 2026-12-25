@@ -52,7 +52,8 @@ package SX1231_Driver is
       Err_Channel_Busy,
       Err_Payload_Too_Big,
       Err_Bad_Frame,
-      Err_SPI_Fault);
+      Err_SPI_Fault,
+      Err_No_Packet);
 
    --  Unknown means a bus failure made the true chip mode unknowable.
    --  When Current_Mode returns Unknown the radio must be initialized
@@ -164,14 +165,16 @@ package SX1231_Driver is
           and then Last_RSSI_dBm (R) = Last_RSSI_dBm (R)'Old;
 
    --  Drain one packet from the FIFO while leaving the radio in RX.
-   --  No packet ready returns Err_Bad_Frame; a bus failure while checking
+   --  No packet ready returns Err_No_Packet; a bus failure while checking
    --  readiness returns Err_SPI_Fault. When decode succeeded but the final
    --  return-to-RX write fails (Status = Err_SPI_Fault), the received frame
    --  is discarded — the outputs are zeroed by contract.
    --  Status reports the first (root-cause) error and is never masked by
    --  a later recovery failure. A corrupt length byte or corrupt frame is
-   --  recovered by passing through Standby, which clears the FIFO and the
-   --  latched PayloadReady flag. If the radio cannot be returned to RX,
+   --  recovered by passing through Standby back to RX: per datasheet
+   --  Table 19, RX -> Standby does NOT clear the FIFO, but Standby -> RX
+   --  DOES clear it (that row is why recovery works). If the radio
+   --  cannot be returned to RX,
    --  Status keeps the root cause and Current_Mode becomes Unknown; if
    --  the only failure is the return to RX itself, Status is Err_SPI_Fault.
    --  Call Initialize again whenever Current_Mode returns Unknown.
@@ -186,6 +189,7 @@ package SX1231_Driver is
         Pre'Class => Current_Mode (R) /= TX,
         Post =>
           Status in Status_Code'(Ok) |
+                      Status_Code'(Err_No_Packet) |
                       Status_Code'(Err_Bad_Frame) |
                       Status_Code'(Err_SPI_Fault)
           and then
