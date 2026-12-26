@@ -56,6 +56,25 @@ stays `0x0008`.
   encrypts with an all-zero key. Callers must supply a real key before
   enabling AES.
 
+## Scope and non-goals
+
+This crate is intentionally scoped to SX1231H / RFM69HCW modules in
+915 MHz-default GFSK packet mode (~50 kbit/s). `Radio_Config` exposes
+centre frequency, node/broadcast addresses, power, HCW/HW selection,
+listen-before-talk thresholds and AES, but modem parameters such as
+bitrate, frequency deviation, receiver bandwidth, sync word and
+preamble length (8 bytes) are fixed in `Initialize`. It does not
+provide OOK or continuous/FSK mode, and it is wire-compatible only
+with peers using matching modem settings (sync word, bitrate,
+deviation, bandwidth, preamble and packet configuration), regardless
+of payload/header layout above the driver.
+
+`Transmit`/`Receive` are polled: `Transmit` blocks until PacketSent
+or its timeout; `Receive`/`Is_Payload_Ready` check DIO0/PayloadReady.
+There are no interrupt callbacks, which keeps the driver free of
+HAL/RTOS coupling. Callers needing event-driven low-power operation
+should schedule polling from their own task or interrupt wake-up.
+
 ## Usage
 
 Implement `SX1231_Driver.Radio_Bus` for your platform, then create a `Radio`
@@ -167,6 +186,14 @@ An RP2040 HAL SPI adapter is available in the companion crate `sx1231_rp2040`.
 | `SX1231_Driver` | On | 209 | 0 | `Global => null` bus contracts; bounded polling loops with variants; root-cause status and `Unknown` mode postconditions; dead-bus readiness check reports `Err_SPI_Fault`; FIFO-clear on TX; `Err_No_Packet` for no-packet receive; `Set_AES_Key` contract and AES key reload in `Initialize`. |
 | `Is_Payload_Ready` wrapper | Off | 0 | 0 | Documented exception: SPARK forbids in-out function parameters; wrapper only calls proved `Poll_Payload_Ready` and never changes `R`. |
 | Crate total | On | 300 | 0 | GNATprove level 2 (project default), 30 s timeout. |
+
+## Related crates
+
+- [sx1231_net](https://github.com/0ncoming-Storm/sx1231_net) —
+  SPARK-proved acknowledged-transfer link layer (ACKs, retries,
+  dedupe) built on this driver.
+- [sx1231_rp2040](https://github.com/0ncoming-Storm/sx1231_rp2040) —
+  RP2040 HAL SPI adapter implementing `SX1231_Driver.Radio_Bus`.
 
 ## License
 
